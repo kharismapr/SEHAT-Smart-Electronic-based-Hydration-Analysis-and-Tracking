@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { HistoryService } from '../services/historyService';
-import { estimateHoursSinceHydration, classifyHydration } from '../utils/calculations';
+import {
+  estimateHoursSinceHydration,
+  classifyHydration,
+  computeFilteredMean,
+  estimateRmssdFromBpmSamples
+} from '../utils/calculations';
 
 /**
  * Custom Hook: useSehatTelemetry
@@ -30,6 +35,7 @@ export function useSehatTelemetry() {
   const [measurementPhase, setMeasurementPhase] = useState('idle'); // 'idle' | 'sampling' | 'inferring'
   const [measurementProgress, setMeasurementProgress] = useState(0);
   const [secondsRemaining, setSecondsRemaining] = useState(CLINICAL_WINDOW_SEC);
+  const [patientName, setPatientName] = useState('');
 
   // Persistent historical records (only finalized 30s results)
   const [history, setHistory] = useState(() => HistoryService.seedSampleDataIfEmpty());
@@ -44,6 +50,19 @@ export function useSehatTelemetry() {
   useEffect(() => {
     latestSensorsRef.current = rawSensors;
   }, [rawSensors]);
+
+  const patientNameRef = useRef(patientName);
+  useEffect(() => {
+    patientNameRef.current = patientName;
+  }, [patientName]);
+
+  const measurementPhaseRef = useRef(measurementPhase);
+  useEffect(() => {
+    measurementPhaseRef.current = measurementPhase;
+  }, [measurementPhase]);
+
+  const createEmptySampleBuffer = () => ({ bpm: [], rmssd: [], spo2: [], gsr: [] });
+  const sessionSamplesRef = useRef(createEmptySampleBuffer());
 
   // 1. Initial Synchronize of History from SQLite Database
   useEffect(() => {
@@ -77,14 +96,25 @@ export function useSehatTelemetry() {
         const live = await HistoryService.fetchLiveTelemetry();
         if (!isMounted) return;
         if (live) {
+          const bpmNum = toNullableNum(live.bpm);
           const spo2Num = toNullableNum(live.spo2);
           const spo2Valid = live.spo2Valid === true && spo2Num !== null;
+          const gsrNum = toNullableNum(live.gsr);
+          const rmssdNum = toNullableNum(live.rmssd);
+
+          if (measurementPhaseRef.current === 'sampling' || measurementPhaseRef.current === 'inferring') {
+            if (bpmNum !== null && bpmNum > 0) sessionSamplesRef.current.bpm.push(bpmNum);
+            if (rmssdNum !== null && rmssdNum > 0) sessionSamplesRef.current.rmssd.push(rmssdNum);
+            if (spo2Valid) sessionSamplesRef.current.spo2.push(spo2Num);
+            if (gsrNum !== null && gsrNum > 0) sessionSamplesRef.current.gsr.push(gsrNum);
+          }
+
           setRawSensors({
-            bpm: toNullableNum(live.bpm),
+            bpm: bpmNum,
             spo2: spo2Valid ? spo2Num : null,
             spo2Valid,
-            gsr: toNullableNum(live.gsr),
-            rmssd: toNullableNum(live.rmssd),
+            gsr: gsrNum,
+            rmssd: rmssdNum,
             predictedHours: toNullableNum(live.predictedHours),
             isLive: Boolean(live.isLive),
             bridgeRunning: Boolean(live.bridgeRunning)
@@ -143,7 +173,8 @@ export function useSehatTelemetry() {
 
   // 2. Start ('s') -> Launches 30s Countdown
   const handleStart = useCallback(async () => {
-    await HistoryService.sendDeviceCommand('s');
+    sessionSamplesRef.current = createEmptySampleBuffer();
+    await HistoryService.sendDeviceCommand('s', { patientName: patientNameRef.current.trim() });
     setMeasurementPhase('sampling');
     setMeasurementProgress(0);
     setSecondsRemaining(CLINICAL_WINDOW_SEC);
@@ -151,16 +182,29 @@ export function useSehatTelemetry() {
 
   // 3. Flush ('f') -> Immediately forces window calculation
   const handleFlush = useCallback(async () => {
-    await HistoryService.sendDeviceCommand('f');
+    await HistoryService.sendDeviceCommand('f', { patientName: patientNameRef.current.trim() });
     setMeasurementPhase('inferring');
   }, []);
 
-  // 4. Reset ('r') -> Clears recording
+  // 4. Reset ('r') -> Clears current patient's physiological data, prediction & name (keeps history)
   const handleReset = useCallback(async () => {
+    sessionSamplesRef.current = createEmptySampleBuffer();
     await HistoryService.sendDeviceCommand('r');
+    await HistoryService.resetLiveTelemetry();
     setMeasurementPhase('idle');
     setMeasurementProgress(0);
     setSecondsRemaining(CLINICAL_WINDOW_SEC);
+    setLatestResult(null);
+    setPatientName('');
+    setRawSensors(prev => ({
+      ...prev,
+      bpm: null,
+      spo2: null,
+      spo2Valid: false,
+      gsr: null,
+      rmssd: null,
+      predictedHours: null
+    }));
   }, []);
 
   // Handle live sampling countdown (30s)
@@ -198,30 +242,53 @@ export function useSehatTelemetry() {
 
     const finalizeTimer = setTimeout(async () => {
       const captured = latestSensorsRef.current;
-      
+      const samples = sessionSamplesRef.current;
+
+      const filteredBpm =
+        computeFilteredMean(samples.bpm, { min: 40, max: 180, decimals: 1 }) ??
+        (captured.bpm != null && captured.bpm >= 40 && captured.bpm <= 180 ? Number(captured.bpm.toFixed(1)) : null);
+      const filteredRmssd =
+        computeFilteredMean(samples.rmssd, { min: 1, max: 300, decimals: 1 }) ??
+        (captured.rmssd != null && captured.rmssd > 0 ? Number(captured.rmssd.toFixed(1)) : null) ??
+        estimateRmssdFromBpmSamples(samples.bpm, { min: 40, max: 180, decimals: 1 });
+      const filteredSpo2 =
+        computeFilteredMean(samples.spo2, { min: 70, max: 100, decimals: 1 }) ??
+        (captured.spo2Valid && captured.spo2 != null ? Number(captured.spo2.toFixed(1)) : null);
+      const filteredGsr =
+        computeFilteredMean(samples.gsr, { min: 0.01, max: 100, decimals: 2 }) ??
+        (captured.gsr != null && captured.gsr > 0 ? Number(captured.gsr.toFixed(2)) : null);
+
+      const averagedReading = {
+        bpm: filteredBpm,
+        gsr: filteredGsr
+      };
+
       // Check if the ML model on ESP32 provided an inferred hours estimate
       const modelHours = captured.predictedHours;
       const finalHours = (modelHours != null && !isNaN(modelHours))
         ? modelHours
-        : estimateHoursSinceHydration(captured);
+        : estimateHoursSinceHydration(averagedReading);
 
       const finalStatus = classifyHydration(finalHours);
 
       const newRecord = {
         id: `meas_${Date.now()}`,
         timestamp: Date.now(),
-        bpm: captured.bpm,
-        spo2: captured.spo2Valid ? captured.spo2 : null,
-        spo2Valid: captured.spo2Valid,
-        gsr: captured.gsr,
+        patientName: patientNameRef.current.trim() || null,
+        bpm: filteredBpm,
+        rmssd: filteredRmssd,
+        spo2: filteredSpo2,
+        spo2Valid: filteredSpo2 !== null,
+        gsr: filteredGsr,
         hoursSinceHydration: finalHours,
         predictedHoursSinceHydration: finalHours,
         statusKey: finalStatus.key,
-        notes: `30s Clinical Session (RMSSD: ${captured.rmssd != null ? `${captured.rmssd}ms` : '--'})`
+        notes: `30s Clinical Session (RMSSD: ${filteredRmssd != null ? `${filteredRmssd}ms` : '--'})`
       };
 
       // Commit ONLY THIS SINGLE RESULT to SQLite Database & History Table
       const updated = HistoryService.save(newRecord);
+      sessionSamplesRef.current = createEmptySampleBuffer();
       setHistory(updated);
       setLatestResult(newRecord);
       setMeasurementPhase('idle');
@@ -251,6 +318,8 @@ export function useSehatTelemetry() {
     isInferring,
     measurementProgress,
     secondsRemaining,
+    patientName,
+    setPatientName,
     startMeasurement: handleStart,
     handleStart,
     handleCalibrate,

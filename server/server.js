@@ -33,6 +33,7 @@ function createEmptyLiveTelemetry() {
 }
 
 let liveTelemetry = createEmptyLiveTelemetry();
+let activePatientName = '';
 
 // Device Command Queue (e.g. 'c' = calibrate, 's' = start, 'f' = flush, 'r' = reset)
 let pendingCommands = [];
@@ -87,7 +88,8 @@ function startSerialBridge(port = '') {
   try {
     const child = spawn('python', args, {
       cwd: path.resolve(__dirname, '..'),
-      windowsHide: true
+      windowsHide: true,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
     });
 
     bridgeProcess = child;
@@ -210,11 +212,25 @@ app.post('/api/telemetry/live', (req, res) => {
   res.json({ success: true, data: liveTelemetry });
 });
 
+// POST /api/telemetry/reset (Clears current live physiological values & prediction without touching DB history)
+app.post('/api/telemetry/reset', (req, res) => {
+  liveTelemetry = {
+    ...createEmptyLiveTelemetry(),
+    isLive: liveTelemetry.isLive,
+    timestamp: liveTelemetry.timestamp
+  };
+  activePatientName = '';
+  res.json({ success: true, data: liveTelemetry });
+});
+
 // POST /api/device/command (Send 'c', 's', 'f', 'r' from dashboard)
 app.post('/api/device/command', (req, res) => {
-  const { command } = req.body;
+  const { command, patientName } = req.body;
   if (!command) {
     return res.status(400).json({ success: false, error: 'Command required' });
+  }
+  if (typeof patientName === 'string') {
+    activePatientName = patientName.trim();
   }
   pendingCommands.push(command.toString());
   console.log(`[Device Command Received from UI] -> '${command}'`);
@@ -333,7 +349,7 @@ app.get('/api/measurements/latest', (req, res) => {
 // POST new measurement (from React Dashboard or ESP32 / Wearable)
 app.post('/api/measurements', (req, res) => {
   try {
-    const { bpm, spo2, spo2Valid, gsr, hoursSinceHydration, predictedHoursSinceHydration, notes, id, timestamp } = req.body;
+    const { patientName, bpm, rmssd, spo2, spo2Valid, gsr, hoursSinceHydration, predictedHoursSinceHydration, notes, id, timestamp } = req.body;
 
     if (bpm === undefined && gsr === undefined) {
       return res.status(400).json({
@@ -342,10 +358,17 @@ app.post('/api/measurements', (req, res) => {
       });
     }
 
+    const resolvedPatientName =
+      typeof patientName === 'string' && patientName.trim()
+        ? patientName.trim()
+        : (activePatientName || null);
+
     const newRecord = MeasurementRepository.insert({
       id,
       timestamp,
+      patientName: resolvedPatientName,
       bpm,
+      rmssd,
       spo2,
       spo2Valid,
       gsr,

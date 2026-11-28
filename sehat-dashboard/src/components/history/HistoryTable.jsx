@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Download, Trash2, Filter, ChevronLeft, ChevronRight, FileSpreadsheet } from 'lucide-react';
+import { Download, Trash2, Filter, ChevronLeft, ChevronRight, FileSpreadsheet, FileText } from 'lucide-react';
 import { formatDateTime } from '../../utils/calculations';
+import { downloadPatientReportPDF } from '../../utils/pdfReport';
 
 /**
  * HistoryTable Component
@@ -82,17 +83,19 @@ export const HistoryTable = ({ history = [], onClear, onExport }) => {
           <thead className="bg-[#f0f7fb] text-[#054867] uppercase tracking-wider text-[11px] font-bold border-b border-[#83c4e2]">
             <tr>
               <th className="py-3 px-4">Timestamp</th>
+              <th className="py-3 px-4">Patient</th>
               <th className="py-3 px-4">PPG (BPM)</th>
               <th className="py-3 px-4">SpO₂ (%)</th>
               <th className="py-3 px-4">GSR (μS)</th>
               <th className="py-3 px-4">Pred. Dry (h)</th>
               <th className="py-3 px-4">Classification</th>
+              <th className="py-3 px-4">Report</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#83c4e2]/20 font-mono">
             {paginatedData.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-8 text-center text-[#054867]/50 font-sans">
+                <td colSpan={8} className="py-8 text-center text-[#054867]/50 font-sans">
                   No specimen records match the current filter.
                 </td>
               </tr>
@@ -103,6 +106,9 @@ export const HistoryTable = ({ history = [], onClear, onExport }) => {
                   <tr key={row.id} className="hover:bg-[#f0f7fb]/60 transition-colors">
                     <td className="py-3 px-4 text-[#054867]/80 font-sans font-medium">
                       {formatDateTime(row.timestamp)}
+                    </td>
+                    <td className="py-3 px-4 text-[#054867] font-sans font-semibold">
+                      {row.patientName || '-'}
                     </td>
                     <td className="py-3 px-4 text-[#054867] font-bold">{row.bpm ?? '--'}</td>
                     <td className="py-3 px-4 text-sky-700 font-bold">
@@ -122,6 +128,17 @@ export const HistoryTable = ({ history = [], onClear, onExport }) => {
                       >
                         {isAtRisk ? 'In Risk of Dehydration' : 'Well Hydrated'}
                       </span>
+                    </td>
+                    <td className="py-3 px-4 font-sans">
+                      <button
+                        type="button"
+                        onClick={() => downloadPatientReportPDF(row)}
+                        title="Download PDF Report"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#f0f7fb] hover:bg-[#e2f1f8] border border-[#83c4e2] text-[#054867] transition-colors cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-[#1081b7]" />
+                        PDF
+                      </button>
                     </td>
                   </tr>
                 );

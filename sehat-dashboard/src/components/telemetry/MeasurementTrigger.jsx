@@ -14,6 +14,8 @@ export const MeasurementTrigger = ({
   isInferring,
   measurementProgress,
   secondsRemaining,
+  patientName = '',
+  onPatientNameChange,
   onStart,
   onCalibrate,
   onFlush,
@@ -97,6 +99,24 @@ export const MeasurementTrigger = ({
           </div>
         </div>
       )}
+
+      {/* Patient Name Input */}
+      <div className="space-y-1">
+        <label
+          htmlFor="sehat-patient-name"
+          className="block text-xs font-bold text-[#054867]"
+        >
+          Patient Name
+        </label>
+        <input
+          id="sehat-patient-name"
+          type="text"
+          value={patientName}
+          onChange={(e) => onPatientNameChange && onPatientNameChange(e.target.value)}
+          placeholder="Enter patient name..."
+          className="w-full sm:max-w-sm px-3.5 py-2 rounded-xl text-xs font-medium bg-[#f4f8fa] border border-[#83c4e2]/70 text-[#054867] placeholder:text-[#054867]/40 focus:outline-none focus:border-[#1081b7] focus:bg-white transition-colors"
+        />
+      </div>
 
       {/* 4 Dedicated Hardware Action Buttons */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">

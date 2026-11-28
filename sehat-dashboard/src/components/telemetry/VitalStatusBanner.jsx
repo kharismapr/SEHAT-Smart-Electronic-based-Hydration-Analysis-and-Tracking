@@ -61,6 +61,35 @@ export const VitalStatusBanner = ({
     );
   }
 
+  if (hoursSinceHydration === null || hoursSinceHydration === undefined) {
+    return (
+      <div className="rounded-2xl border border-[#83c4e2] bg-white p-6 sm:p-7 transition-all shadow-xs text-[#054867]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+          <div className="space-y-2">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide border bg-[#f0f7fb] border-[#83c4e2] text-[#054867]/70">
+              Ready
+            </span>
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#054867]/50">
+              --
+            </h2>
+          </div>
+
+          <div className="bg-[#f0f7fb] border border-[#83c4e2]/60 px-5 py-3.5 rounded-xl shadow-xs min-w-[170px]">
+            <p className="text-[11px] uppercase tracking-wider text-[#054867]/70 font-bold">
+              Predicted Interval Dry
+            </p>
+            <div className="flex items-baseline gap-1 mt-0.5">
+              <span className="text-3xl sm:text-4xl font-black text-[#054867] font-mono">
+                --
+              </span>
+              <span className="text-xs font-bold text-[#1081b7]">hours</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const status = classifyHydration(hoursSinceHydration);
   const isAtRisk = status.key === 'AT_RISK';
 

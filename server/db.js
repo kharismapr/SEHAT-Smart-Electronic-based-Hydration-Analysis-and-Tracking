@@ -28,10 +28,12 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_measurements_timestamp ON measurements(timestamp DESC);
 `);
 
-// Existing installations already have the table; add optional SpO2 columns in place.
+// Existing installations already have the table; add optional SpO2 & patient_name columns in place.
 const measurementColumns = new Set(db.prepare('PRAGMA table_info(measurements)').all().map(column => column.name));
 if (!measurementColumns.has('spo2')) db.exec('ALTER TABLE measurements ADD COLUMN spo2 REAL');
 if (!measurementColumns.has('spo2_valid')) db.exec('ALTER TABLE measurements ADD COLUMN spo2_valid INTEGER NOT NULL DEFAULT 0');
+if (!measurementColumns.has('patient_name')) db.exec('ALTER TABLE measurements ADD COLUMN patient_name TEXT');
+if (!measurementColumns.has('rmssd')) db.exec('ALTER TABLE measurements ADD COLUMN rmssd REAL');
 
 /**
  * Predicts hours since hydration based on biological regression heuristic
@@ -59,7 +61,9 @@ export const MeasurementRepository = {
         id,
         timestamp,
         created_at AS createdAt,
+        patient_name AS patientName,
         bpm,
+        rmssd,
         spo2,
         spo2_valid AS spo2Valid,
         gsr,
@@ -80,7 +84,9 @@ export const MeasurementRepository = {
         id,
         timestamp,
         created_at AS createdAt,
+        patient_name AS patientName,
         bpm,
+        rmssd,
         spo2,
         spo2_valid AS spo2Valid,
         gsr,
@@ -99,12 +105,16 @@ export const MeasurementRepository = {
     const id = record.id || `meas_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const timestamp = record.timestamp || Date.now();
     const createdAt = new Date(timestamp).toISOString();
-    const bpm = Number(record.bpm ?? 72);
+    const patientName = typeof record.patientName === 'string' && record.patientName.trim()
+      ? record.patientName.trim()
+      : null;
+    const bpm = record.bpm != null && Number.isFinite(Number(record.bpm)) ? Number(record.bpm) : 0;
+    const rmssd = record.rmssd != null && Number.isFinite(Number(record.rmssd)) ? Number(record.rmssd) : null;
     const spo2Value = record.spo2 == null ? null : Number(record.spo2);
     const spo2Valid = record.spo2Valid === true && spo2Value !== null &&
       Number.isFinite(spo2Value) && spo2Value >= 0 && spo2Value <= 100;
     const spo2 = spo2Valid ? spo2Value : null;
-    const gsr = Number(record.gsr ?? 10);
+    const gsr = record.gsr != null && Number.isFinite(Number(record.gsr)) ? Number(record.gsr) : 0;
     const temperature = Number(record.temperature ?? 0);
     const humidity = Number(record.humidity ?? 0);
 
@@ -125,16 +135,18 @@ export const MeasurementRepository = {
 
     const stmt = db.prepare(`
       INSERT INTO measurements (
-        id, timestamp, created_at, bpm, spo2, spo2_valid, gsr, temperature, humidity,
+        id, timestamp, created_at, patient_name, bpm, rmssd, spo2, spo2_valid, gsr, temperature, humidity,
         predicted_hours_since_hydration, status_key, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     stmt.run(
       id,
       timestamp,
       createdAt,
+      patientName,
       bpm,
+      rmssd,
       spo2,
       spo2Valid ? 1 : 0,
       gsr,
@@ -149,7 +161,9 @@ export const MeasurementRepository = {
       id,
       timestamp,
       createdAt,
+      patientName,
       bpm,
+      rmssd,
       spo2,
       spo2Valid: spo2Valid ? 1 : 0,
       gsr,

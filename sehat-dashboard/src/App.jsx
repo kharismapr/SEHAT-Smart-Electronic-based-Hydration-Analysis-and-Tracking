@@ -7,16 +7,13 @@ import { SerialMonitorDrawer } from './components/telemetry/SerialMonitorDrawer'
 import { HistoryTable } from './components/history/HistoryTable';
 import { HistoryService } from './services/historyService';
 import { exportToCSVString } from './utils/calculations';
-import { Radio, Battery, BatteryMedium, BatteryLow, Terminal, Play, Square } from 'lucide-react';
+import { Radio, Terminal, Play, Square } from 'lucide-react';
 
 /**
  * SEHAT Single-Page All-in-One Dashboard
  * Palette: #054867 (Deep Ocean), #1081b7 (Vibrant Azure), #83c4e2 (Soft Sky), White
  */
 export default function App() {
-  // Device hardware battery status
-  const batteryLevel = 84;
-
   const {
     rawSensors,
     isConnected,
@@ -27,6 +24,8 @@ export default function App() {
     isInferring,
     measurementProgress,
     secondsRemaining,
+    patientName,
+    setPatientName,
     handleStart,
     handleCalibrate,
     handleFlush,
@@ -65,12 +64,6 @@ export default function App() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-  };
-
-  const getBatteryIcon = (level) => {
-    if (level <= 20) return <BatteryLow className="w-4 h-4 text-amber-500" />;
-    if (level <= 60) return <BatteryMedium className="w-4 h-4 text-[#1081b7]" />;
-    return <Battery className="w-4 h-4 text-[#1081b7]" />;
   };
 
   const displayHours = latestResult ? latestResult.hoursSinceHydration : null;
@@ -168,12 +161,6 @@ export default function App() {
               }`}
             />
           </button>
-
-          {/* Battery Status Pill */}
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-bold bg-white/10 border border-white/20 backdrop-blur-md text-white shadow-xs">
-            {getBatteryIcon(batteryLevel)}
-            <span>{batteryLevel}%</span>
-          </div>
         </div>
       </header>
 
@@ -190,6 +177,8 @@ export default function App() {
                 isInferring={isInferring}
                 measurementProgress={measurementProgress}
                 secondsRemaining={secondsRemaining}
+                patientName={patientName}
+                onPatientNameChange={setPatientName}
                 onStart={handleStart}
                 onCalibrate={handleCalibrate}
                 onFlush={handleFlush}

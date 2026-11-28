@@ -35,6 +35,11 @@ def find_default_com_port():
 
 
 def main():
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    if hasattr(sys.stderr, 'reconfigure'):
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
     target_port = sys.argv[1] if len(sys.argv) > 1 else find_default_com_port()
 
     if not target_port:
@@ -139,7 +144,7 @@ def main():
                             try:
                                 res = requests.post(f"{API_BASE_URL}/measurements", json=payload, timeout=1.5)
                                 if res.status_code in (200, 201):
-                                    print(f"\n  ⭐ [ML Result Recorded] Hours={payload['predictedHoursSinceHydration']}h | BPM={payload['bpm']} | GSR={payload['gsr']} uS\n")
+                                    print(f"\n  [ML Result Recorded] Hours={payload['predictedHoursSinceHydration']}h | BPM={payload['bpm']} | GSR={payload['gsr']} uS\n")
                             except requests.exceptions.RequestException as e:
                                 print(f"  [History Sync Error] {e}")
 

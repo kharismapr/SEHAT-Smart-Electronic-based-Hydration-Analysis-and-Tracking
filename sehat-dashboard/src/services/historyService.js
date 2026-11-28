@@ -73,16 +73,31 @@ export const HistoryService = {
   /**
    * Sends a hardware command ('c', 's', 'f', 'r') to ESP32 via backend queue
    */
-  async sendDeviceCommand(command) {
+  async sendDeviceCommand(command, extra = {}) {
     try {
       const response = await fetch(`${API_BASE_URL}/device/command`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command })
+        body: JSON.stringify({ command, ...extra })
       });
       return response.ok;
     } catch (err) {
       console.warn('Could not dispatch device command:', err.message);
+      return false;
+    }
+  },
+
+  /**
+   * Clears ephemeral live physiological readings & prediction on backend (keeps DB history)
+   */
+  async resetLiveTelemetry() {
+    try {
+      const response = await fetch(`${API_BASE_URL}/telemetry/reset`, {
+        method: 'POST'
+      });
+      return response.ok;
+    } catch (err) {
+      console.warn('Could not reset live telemetry:', err.message);
       return false;
     }
   },
@@ -174,10 +189,12 @@ export const HistoryService = {
       const newEntry = {
         id: record.id || `meas_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         timestamp: record.timestamp || Date.now(),
-        bpm: Number(record.bpm),
-        spo2: record.spo2 != null ? Number(record.spo2) : null,
+        patientName: record.patientName || null,
+        bpm: record.bpm != null && Number.isFinite(Number(record.bpm)) ? Number(record.bpm) : null,
+        rmssd: record.rmssd != null && Number.isFinite(Number(record.rmssd)) ? Number(record.rmssd) : null,
+        spo2: record.spo2 != null && Number.isFinite(Number(record.spo2)) ? Number(record.spo2) : null,
         spo2Valid: record.spo2Valid === true,
-        gsr: Number(record.gsr),
+        gsr: record.gsr != null && Number.isFinite(Number(record.gsr)) ? Number(record.gsr) : null,
         hoursSinceHydration: Number(record.hoursSinceHydration),
         predictedHoursSinceHydration: Number(record.hoursSinceHydration),
         statusKey: record.statusKey || (Number(record.hoursSinceHydration) > 10 ? 'AT_RISK' : 'WELL_HYDRATED'),

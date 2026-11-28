@@ -9,7 +9,7 @@
 #include "s1_features.h"
 #include "et_sehat_only.h"
 
-constexpr uint8_t kSdaPin = 21, kSclPin = 22, kGsrPin = 34;
+constexpr uint8_t kSdaPin = 6, kSclPin = 7, kGsrPin = 2;
 constexpr uint8_t kSensorHz = 50;
 constexpr uint32_t kGsrPeriodUs = 19531;  // 51.2 Hz; add 1 us every fourth tick.
 constexpr size_t kPending = 64;
