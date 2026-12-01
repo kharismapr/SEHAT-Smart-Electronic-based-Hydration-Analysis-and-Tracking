@@ -13,9 +13,9 @@ export const VitalStatusBanner = ({
 }) => {
   if (isMeasuring) {
     return (
-      <div className="rounded-2xl border border-[#83c4e2] bg-white p-6 sm:p-7 transition-all shadow-xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
-          <div className="space-y-2">
+      <div className="rounded-2xl border border-[#83c4e2] bg-white p-5 sm:p-6 transition-all shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide bg-[#f0f7fb] border border-[#83c4e2] text-[#054867]">
               {isInferring ? (
                 <>
@@ -42,7 +42,7 @@ export const VitalStatusBanner = ({
             </p>
           </div>
 
-          <div className="bg-[#f0f7fb] border border-[#83c4e2]/60 px-6 py-4 rounded-xl shadow-xs min-w-[170px] text-center">
+          <div className="bg-[#f0f7fb] border border-[#83c4e2]/60 px-5 py-3 rounded-xl shadow-xs min-w-[170px] text-center">
             <p className="text-[11px] uppercase tracking-wider text-[#054867]/70 font-bold">
               Predicted Interval Dry
             </p>
@@ -63,9 +63,9 @@ export const VitalStatusBanner = ({
 
   if (hoursSinceHydration === null || hoursSinceHydration === undefined) {
     return (
-      <div className="rounded-2xl border border-[#83c4e2] bg-white p-6 sm:p-7 transition-all shadow-xs text-[#054867]">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
-          <div className="space-y-2">
+      <div className="rounded-2xl border border-[#83c4e2] bg-white p-5 sm:p-6 transition-all shadow-xs text-[#054867]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide border bg-[#f0f7fb] border-[#83c4e2] text-[#054867]/70">
               Ready
             </span>
@@ -74,7 +74,7 @@ export const VitalStatusBanner = ({
             </h2>
           </div>
 
-          <div className="bg-[#f0f7fb] border border-[#83c4e2]/60 px-5 py-3.5 rounded-xl shadow-xs min-w-[170px]">
+          <div className="bg-[#f0f7fb] border border-[#83c4e2]/60 px-5 py-3 rounded-xl shadow-xs min-w-[170px]">
             <p className="text-[11px] uppercase tracking-wider text-[#054867]/70 font-bold">
               Predicted Interval Dry
             </p>
@@ -95,15 +95,15 @@ export const VitalStatusBanner = ({
 
   return (
     <div
-      className={`rounded-2xl border p-6 sm:p-7 transition-all shadow-xs ${
+      className={`rounded-2xl border p-5 sm:p-6 transition-all shadow-xs ${
         isAtRisk
           ? 'bg-white border-amber-300 text-[#054867]'
           : 'bg-white border-[#83c4e2] text-[#054867]'
       }`}
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         {/* Classification Status */}
-        <div className="space-y-2">
+        <div className="space-y-1">
           <span
             className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide border ${
               isAtRisk
@@ -128,7 +128,7 @@ export const VitalStatusBanner = ({
         </div>
 
         {/* Predicted Hours Output */}
-        <div className="bg-[#f0f7fb] border border-[#83c4e2]/60 px-5 py-3.5 rounded-xl shadow-xs min-w-[170px]">
+        <div className="bg-[#f0f7fb] border border-[#83c4e2]/60 px-5 py-3 rounded-xl shadow-xs min-w-[170px]">
           <p className="text-[11px] uppercase tracking-wider text-[#054867]/70 font-bold">
             Predicted Interval Dry
           </p>
@@ -145,7 +145,7 @@ export const VitalStatusBanner = ({
 
       {/* Patient Action Suggestion */}
       <div
-        className={`mt-5 pt-4 border-t flex items-start gap-3 text-xs ${
+        className={`mt-4 pt-3 border-t flex items-start gap-2 text-xs ${
           isAtRisk
             ? 'border-amber-200 text-amber-950'
             : 'border-[#83c4e2]/40 text-[#054867]'

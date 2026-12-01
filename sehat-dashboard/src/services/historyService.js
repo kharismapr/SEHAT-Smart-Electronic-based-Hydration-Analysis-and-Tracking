@@ -4,7 +4,7 @@
  * Manages synchronization between SQLite Backend (http://localhost:5000/api/measurements)
  * and LocalStorage fallback.
  */
-import { STORAGE_KEYS } from '../constants/config';
+import { STORAGE_KEYS } from '../constants/config.js';
 
 const API_BASE_URL = 'http://localhost:5000/api';
 
@@ -219,6 +219,24 @@ export const HistoryService = {
       console.error('Failed to save measurement record:', err);
       return this.getAllLocal();
     }
+  },
+
+  /**
+   * Deletes one SQLite record, then updates the cache after confirmation.
+   * A failed request leaves the local history intact.
+   */
+  async deleteMeasurement(id) {
+    const response = await fetch(`${API_BASE_URL}/measurements/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!response.ok) throw new Error('Could not delete the measurement from the database. Please try again.');
+    const result = await response.json();
+    if (!result.success) throw new Error('The database did not confirm deletion. Please try again.');
+
+    const updated = this.getAllLocal().filter(record => record.id !== id);
+    localStorage.setItem(STORAGE_KEYS.MEASUREMENT_HISTORY, JSON.stringify(updated));
+    return updated;
   },
 
   /**

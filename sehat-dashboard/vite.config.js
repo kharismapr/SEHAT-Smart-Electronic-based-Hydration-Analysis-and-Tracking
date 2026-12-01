@@ -25,7 +25,7 @@ function sehatBackendAutoStart() {
         .catch(() => {
           const serverDir = path.resolve(__dirname, '..', 'server')
           console.log('[SEHAT] Auto-starting SEHAT Backend Server on http://localhost:5000...')
-          backendProc = spawn('node', ['server.js'], {
+          backendProc = spawn(process.execPath, ['--experimental-sqlite', 'server.js'], {
             cwd: serverDir,
             stdio: 'inherit',
             windowsHide: true

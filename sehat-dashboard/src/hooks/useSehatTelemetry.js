@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { HistoryService } from '../services/historyService';
+import { appendSensorTrend, getMeasurementTiming, SENSOR_WINDOW_MS } from '../utils/sensorTrends';
 import {
   estimateHoursSinceHydration,
   classifyHydration,
@@ -36,6 +37,18 @@ export function useSehatTelemetry() {
   const [measurementProgress, setMeasurementProgress] = useState(0);
   const [secondsRemaining, setSecondsRemaining] = useState(CLINICAL_WINDOW_SEC);
   const [patientName, setPatientName] = useState('');
+  const [sensorTrends, setSensorTrends] = useState([]);
+  const [trendMode, setTrendMode] = useState('live');
+  const [trendStart, setTrendStart] = useState(null);
+  const traceRef = useRef({ mode: 'live', start: null, end: Infinity });
+  const sessionClockRef = useRef(null);
+  const lastSessionSampleRef = useRef(null);
+
+  const freezeTrends = useCallback(() => {
+    traceRef.current.mode = 'frozen';
+    traceRef.current.end = Math.min(traceRef.current.end, Date.now());
+    setTrendMode('frozen');
+  }, []);
 
   // Persistent historical records (only finalized 30s results)
   const [history, setHistory] = useState(() => HistoryService.seedSampleDataIfEmpty());
@@ -70,9 +83,9 @@ export function useSehatTelemetry() {
     const syncHistory = async () => {
       try {
         const remoteRecords = await HistoryService.fetchAllRemote();
-        if (isMounted && remoteRecords && remoteRecords.length > 0) {
+        if (isMounted && remoteRecords) {
           setHistory(remoteRecords);
-          setLatestResult(remoteRecords[0]);
+          setLatestResult(remoteRecords[0] || null);
         }
       } catch (err) {
         console.debug('History sync error:', err);
@@ -95,6 +108,12 @@ export function useSehatTelemetry() {
       try {
         const live = await HistoryService.fetchLiveTelemetry();
         if (!isMounted) return;
+        const now = Date.now();
+        const trace = traceRef.current;
+        if (trace.mode !== 'frozen' && (trace.mode !== 'recording' || now <= trace.end)) {
+          const snapshot = live || { timestamp: now, isLive: false };
+          setSensorTrends(previous => appendSensorTrend(previous, snapshot, { ...trace, now }));
+        }
         if (live) {
           const bpmNum = toNullableNum(live.bpm);
           const spo2Num = toNullableNum(live.spo2);
@@ -102,7 +121,10 @@ export function useSehatTelemetry() {
           const gsrNum = toNullableNum(live.gsr);
           const rmssdNum = toNullableNum(live.rmssd);
 
-          if (measurementPhaseRef.current === 'sampling' || measurementPhaseRef.current === 'inferring') {
+          if (measurementPhaseRef.current === 'sampling' && live.isLive &&
+              now <= trace.end && live.timestamp >= trace.start && live.timestamp <= trace.end &&
+              live.timestamp !== lastSessionSampleRef.current) {
+            lastSessionSampleRef.current = live.timestamp;
             if (bpmNum !== null && bpmNum > 0) sessionSamplesRef.current.bpm.push(bpmNum);
             if (rmssdNum !== null && rmssdNum > 0) sessionSamplesRef.current.rmssd.push(rmssdNum);
             if (spo2Valid) sessionSamplesRef.current.spo2.push(spo2Num);
@@ -173,25 +195,42 @@ export function useSehatTelemetry() {
 
   // 2. Start ('s') -> Launches 30s Countdown
   const handleStart = useCallback(async () => {
+    const accepted = await HistoryService.sendDeviceCommand('s', { patientName: patientNameRef.current.trim() });
+    if (!accepted) return;
     sessionSamplesRef.current = createEmptySampleBuffer();
-    await HistoryService.sendDeviceCommand('s', { patientName: patientNameRef.current.trim() });
+    lastSessionSampleRef.current = null;
+    const start = Date.now();
+    sessionClockRef.current = performance.now();
+    traceRef.current = { mode: 'recording', start, end: start + SENSOR_WINDOW_MS };
+    setSensorTrends([]);
+    setTrendStart(start);
+    setTrendMode('recording');
+    measurementPhaseRef.current = 'sampling';
     setMeasurementPhase('sampling');
     setMeasurementProgress(0);
     setSecondsRemaining(CLINICAL_WINDOW_SEC);
   }, []);
 
   // 3. Flush ('f') -> Immediately forces window calculation
-  const handleFlush = useCallback(async () => {
-    await HistoryService.sendDeviceCommand('f', { patientName: patientNameRef.current.trim() });
+  const handleFlush = useCallback(() => {
+    if (measurementPhaseRef.current !== 'sampling') return;
+    freezeTrends();
+    measurementPhaseRef.current = 'inferring';
     setMeasurementPhase('inferring');
-  }, []);
+  }, [freezeTrends]);
 
   // 4. Reset ('r') -> Clears current patient's physiological data, prediction & name (keeps history)
   const handleReset = useCallback(async () => {
+    traceRef.current = { mode: 'live', start: null, end: Infinity };
+    sessionClockRef.current = null;
+    measurementPhaseRef.current = 'idle';
+    setMeasurementPhase('idle');
+    setSensorTrends([]);
+    setTrendStart(null);
+    setTrendMode('live');
     sessionSamplesRef.current = createEmptySampleBuffer();
     await HistoryService.sendDeviceCommand('r');
     await HistoryService.resetLiveTelemetry();
-    setMeasurementPhase('idle');
     setMeasurementProgress(0);
     setSecondsRemaining(CLINICAL_WINDOW_SEC);
     setLatestResult(null);
@@ -211,27 +250,23 @@ export function useSehatTelemetry() {
   useEffect(() => {
     if (measurementPhase !== 'sampling') return;
 
-    const intervalTime = 100; // update progress every 100ms
-    const totalTicks = (CLINICAL_WINDOW_SEC * 1000) / intervalTime;
-    let currentTick = 0;
-
     const timer = setInterval(() => {
-      currentTick += 1;
-      const progress = Math.min(100, Math.round((currentTick / totalTicks) * 100));
-      const remaining = Math.max(0, Math.ceil((totalTicks - currentTick) * (intervalTime / 1000)));
+      const { progress, remaining, complete } = getMeasurementTiming(sessionClockRef.current, performance.now());
 
       setMeasurementProgress(progress);
       setSecondsRemaining(remaining);
 
       // When 30 seconds complete, transition to finalize & save
-      if (currentTick >= totalTicks) {
+      if (complete) {
         clearInterval(timer);
+        freezeTrends();
+        measurementPhaseRef.current = 'inferring';
         setMeasurementPhase('inferring');
       }
-    }, intervalTime);
+    }, 100);
 
     return () => clearInterval(timer);
-  }, [measurementPhase]);
+  }, [measurementPhase, freezeTrends]);
 
   // Handle Finalizing Result & Committing Single Record to SQLite
   useEffect(() => {
@@ -245,18 +280,14 @@ export function useSehatTelemetry() {
       const samples = sessionSamplesRef.current;
 
       const filteredBpm =
-        computeFilteredMean(samples.bpm, { min: 40, max: 180, decimals: 1 }) ??
-        (captured.bpm != null && captured.bpm >= 40 && captured.bpm <= 180 ? Number(captured.bpm.toFixed(1)) : null);
+        computeFilteredMean(samples.bpm, { min: 40, max: 180, decimals: 1 });
       const filteredRmssd =
         computeFilteredMean(samples.rmssd, { min: 1, max: 300, decimals: 1 }) ??
-        (captured.rmssd != null && captured.rmssd > 0 ? Number(captured.rmssd.toFixed(1)) : null) ??
         estimateRmssdFromBpmSamples(samples.bpm, { min: 40, max: 180, decimals: 1 });
       const filteredSpo2 =
-        computeFilteredMean(samples.spo2, { min: 70, max: 100, decimals: 1 }) ??
-        (captured.spo2Valid && captured.spo2 != null ? Number(captured.spo2.toFixed(1)) : null);
+        computeFilteredMean(samples.spo2, { min: 70, max: 100, decimals: 1 });
       const filteredGsr =
-        computeFilteredMean(samples.gsr, { min: 0.01, max: 100, decimals: 2 }) ??
-        (captured.gsr != null && captured.gsr > 0 ? Number(captured.gsr.toFixed(2)) : null);
+        computeFilteredMean(samples.gsr, { min: 0.01, max: 100, decimals: 2 });
 
       const averagedReading = {
         bpm: filteredBpm,
@@ -283,7 +314,7 @@ export function useSehatTelemetry() {
         hoursSinceHydration: finalHours,
         predictedHoursSinceHydration: finalHours,
         statusKey: finalStatus.key,
-        notes: `30s Clinical Session (RMSSD: ${filteredRmssd != null ? `${filteredRmssd}ms` : '--'})`
+        notes: `${((traceRef.current.end - traceRef.current.start) / 1000).toFixed(1)}s Clinical Session (RMSSD: ${filteredRmssd != null ? `${filteredRmssd}ms` : '--'})`
       };
 
       // Commit ONLY THIS SINGLE RESULT to SQLite Database & History Table
@@ -297,6 +328,12 @@ export function useSehatTelemetry() {
     return () => clearTimeout(finalizeTimer);
   }, [measurementPhase]);
 
+  const deleteMeasurement = useCallback(async (id) => {
+    const updated = await HistoryService.deleteMeasurement(id);
+    setHistory(previous => previous.filter(record => record.id !== id));
+    setLatestResult(previous => previous?.id === id ? (updated[0] || null) : previous);
+  }, []);
+
   // Clear history
   const clearHistory = useCallback(() => {
     const cleared = HistoryService.clear();
@@ -309,6 +346,9 @@ export function useSehatTelemetry() {
 
   return {
     rawSensors,
+    sensorTrends,
+    trendMode,
+    trendStart,
     isConnected: Boolean(rawSensors.isLive),
     bridgeRunning: Boolean(rawSensors.bridgeRunning),
     latestResult,
@@ -325,6 +365,7 @@ export function useSehatTelemetry() {
     handleCalibrate,
     handleFlush,
     handleReset,
-    clearHistory
+    clearHistory,
+    deleteMeasurement
   };
 }

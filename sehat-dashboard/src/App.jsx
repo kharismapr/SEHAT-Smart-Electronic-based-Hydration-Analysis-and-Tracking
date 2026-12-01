@@ -16,6 +16,9 @@ import { Radio, Terminal, Play, Square } from 'lucide-react';
 export default function App() {
   const {
     rawSensors,
+    sensorTrends,
+    trendMode,
+    trendStart,
     isConnected,
     bridgeRunning,
     latestResult,
@@ -30,7 +33,8 @@ export default function App() {
     handleCalibrate,
     handleFlush,
     handleReset,
-    clearHistory
+    clearHistory,
+    deleteMeasurement
   } = useSehatTelemetry();
 
   const [isMonitorOpen, setIsMonitorOpen] = useState(false);
@@ -43,7 +47,6 @@ export default function App() {
     setIsTogglingBridge(true);
     await HistoryService.startSerialBridge(selectedPort);
     setIsTogglingBridge(false);
-    setIsMonitorOpen(true);
   };
 
   const handleStopBridge = async () => {
@@ -73,7 +76,7 @@ export default function App() {
     <div className="h-screen overflow-hidden bg-[#f4f8fa] text-[#054867] flex flex-col antialiased">
       {/* 1. Sleek Top Navigation Bar */}
       <header
-        className="w-full shrink-0 text-white shadow-md z-50 px-6 lg:px-12 py-4 flex items-center justify-between border-b border-[#83c4e2]/30"
+        className="w-full shrink-0 text-white shadow-md z-50 px-4 lg:px-6 py-3 flex items-center justify-between border-b border-[#83c4e2]/30"
         style={{
           background: 'linear-gradient(90deg, #054867 0%, #1081b7 100%)'
         }}
@@ -125,6 +128,8 @@ export default function App() {
           <button
             type="button"
             onClick={() => setIsMonitorOpen((prev) => !prev)}
+            aria-expanded={isMonitorOpen}
+            aria-controls="serial-monitor-panel"
             title="Toggle CLI Serial Monitor & Troubleshooter"
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
               isMonitorOpen
@@ -137,11 +142,8 @@ export default function App() {
           </button>
 
           {/* Connection Status Pill */}
-          <button
-            type="button"
-            onClick={() => setIsMonitorOpen(true)}
-            title="Click to inspect connection in Serial Monitor"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border backdrop-blur-md shadow-xs transition-colors cursor-pointer ${
+          <div
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border backdrop-blur-md shadow-xs ${
               isConnected
                 ? 'bg-white/10 border-white/20 text-white'
                 : 'bg-rose-500/20 border-rose-300/40 text-rose-100'
@@ -160,7 +162,7 @@ export default function App() {
                 isConnected ? 'text-[#83c4e2]' : 'text-rose-300 opacity-70'
               }`}
             />
-          </button>
+          </div>
         </div>
       </header>
 
@@ -168,7 +170,7 @@ export default function App() {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Scrollable Main Column (shrinks cleanly when sidebar is open) */}
         <div className="flex-1 min-w-0 overflow-y-auto flex flex-col">
-          <main className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+          <main className="flex-1 max-w-6xl w-full mx-auto p-3 sm:p-4 space-y-3">
             
             {/* Sampling Trigger Protocol */}
             <section>
@@ -203,22 +205,26 @@ export default function App() {
               <SensorGrid
                 reading={currentSensorDisplay}
                 isLive={isMeasuring}
+                trends={sensorTrends}
+                trendMode={trendMode}
+                trendStart={trendStart}
               />
             </section>
 
             {/* Specimen History Table directly below */}
-            <section className="pt-2">
+            <section>
               <HistoryTable
                 history={history}
                 onClear={clearHistory}
                 onExport={handleExportCSV}
+                onDelete={deleteMeasurement}
               />
             </section>
 
           </main>
 
           {/* 3. Subtle Footer */}
-          <footer className="border-t border-[#83c4e2]/30 py-4 text-center text-xs text-[#054867]/60 bg-white/60">
+          <footer className="border-t border-[#83c4e2]/30 px-3 py-2 text-center text-xs text-[#054867]/60 bg-white/60">
             SEHAT System • Edge Biosignal Intelligence & Hydration Ingestion Pipeline
           </footer>
         </div>

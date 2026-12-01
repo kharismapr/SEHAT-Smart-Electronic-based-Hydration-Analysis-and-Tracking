@@ -25,6 +25,12 @@ The database explicitly separates raw physiological sensor feeds from the inferr
 
 ## 2. Running the Server
 
+The backend uses Node's built-in `node:sqlite` module (available since Node 22.5.0).
+The npm scripts and dashboard auto-start include `--experimental-sqlite`, which is
+required on Node 22.5–22.12 and 23.0–23.3. If starting the backend directly, run
+`node --experimental-sqlite server.js` to avoid `ERR_UNKNOWN_BUILTIN_MODULE` on
+those versions. An `ExperimentalWarning` about SQLite is expected on Node 23.1.0.
+
 From the `server` directory:
 
 ```bash

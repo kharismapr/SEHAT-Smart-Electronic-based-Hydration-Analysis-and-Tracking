@@ -23,6 +23,29 @@ BAUD_RATE = 115200
 API_BASE_URL = 'http://localhost:5000/api'
 
 
+def parse_live_telemetry(line):
+    """Parse one fresh firmware frame; missing/invalid sensors remain null."""
+    if not re.match(r'^(?:\[Live Stream\]|LIVE\s*\|)', line, re.IGNORECASE):
+        return None
+
+    def number(name, minimum, maximum):
+        match = re.search(rf'\b(?:{name})\s*[:=]\s*(null|[-+\d.]+)', line, re.IGNORECASE)
+        if not match or match.group(1).lower() == 'null':
+            return None
+        try:
+            value = float(match.group(1))
+            return value if minimum <= value <= maximum else None
+        except ValueError:
+            return None
+
+    bpm = number('BPM|HR', 35, 220)
+    gsr = number('GSR(?:_us)?', 0.01, 100)
+    spo2 = number('SpO2', 1, 100)
+    valid = re.search(r'\bvalid\s*=\s*([01])', line, re.IGNORECASE)
+    spo2_valid = spo2 is not None and (valid is None or valid.group(1) == '1')
+    return {'bpm': bpm, 'gsr': gsr, 'spo2': spo2 if spo2_valid else None, 'spo2Valid': spo2_valid}
+
+
 def find_default_com_port():
     ports = list(serial.tools.list_ports.comports())
     if not ports:
@@ -67,6 +90,7 @@ def main():
 
             last_live_post = 0
             last_cmd_poll = 0
+            pending_live_payload = None
 
             while True:
                 # 1. Read incoming Serial lines from ESP32
@@ -75,6 +99,9 @@ def main():
                     line = raw_bytes.decode('utf-8', errors='ignore').strip()
                     if line:
                         print(f"[ESP32] {line}")
+                        fresh_live = parse_live_telemetry(line)
+                        if fresh_live is not None:
+                            pending_live_payload = fresh_live
 
                         # A. Extract Live Instant GSR Conductance
                         # Matches: GSR_us=8.45, GSR: 8.45 uS, GSR=8.45, Mean=8.45 uS, konduktansi=8.45 uS
@@ -151,13 +178,10 @@ def main():
                 now = time.time()
 
                 # 2. Fast 250ms Live Stream to /api/telemetry/live (Live UI display only, no DB writes)
-                if now - last_live_post >= 0.25:
+                if pending_live_payload is not None and now - last_live_post >= 0.25:
                     last_live_post = now
                     live_payload = {
-                        'bpm': round(latest_bpm, 1) if latest_bpm is not None else None,
-                        'spo2': latest_spo2,
-                        'spo2Valid': spo2_valid,
-                        'gsr': round(latest_gsr, 2) if latest_gsr is not None else None,
+                        **pending_live_payload,
                         'rmssd': round(latest_rmssd, 1) if latest_rmssd is not None else None,
                         'predictedHours': round(latest_hours, 2) if latest_hours is not None else None
                     }
@@ -165,6 +189,8 @@ def main():
                         requests.post(f"{API_BASE_URL}/telemetry/live", json=live_payload, timeout=0.3)
                     except requests.exceptions.RequestException:
                         pass
+                    # Do not repost cached values when no serial frame arrives.
+                    pending_live_payload = None
 
                 # 3. Check for Dashboard Commands ('c', 's', 'f', 'r')
                 if now - last_cmd_poll >= 0.3:
