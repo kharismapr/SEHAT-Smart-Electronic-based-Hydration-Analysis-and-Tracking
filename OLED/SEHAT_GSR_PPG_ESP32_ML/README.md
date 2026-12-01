@@ -13,7 +13,7 @@ Folder ini berisi satu sketch ESP32 untuk membaca MAX30102 (PPG dan SpO2), Grove
 | `gsr_preprocessing_esp32.h` | Pemrosesan GSR dan ekstraksi fiturnya. |
 | `ppg_preprocessing_esp32.h` | Pemrosesan PPG dan ekstraksi fitur denyut/HRV. |
 | `mpu9250_gyro.h` | Pembacaan gyro untuk menilai gangguan gerak; sensor ini opsional. |
-| `sehat_oled.h` | Tampilan OLED 128x64 untuk SpO2, BPM, konduktansi GSR, estimasi durasi terakhir, dan status sesi. |
+| `sehat_oled.h` | Tampilan OLED 128x64 untuk HR/BPM, SpO2, konduktansi GSR, dan status sesi. |
 | `SEHAT_OLED_Example.ino.txt` | Contoh OLED tersimpan sebagai teks agar tidak menambahkan `setup()`/`loop()` kedua saat sketch utama dikompilasi. |
 
 Semua header harus tetap satu folder dengan file `.ino` saat dibuka di Arduino IDE.
@@ -40,7 +40,7 @@ Buka `SEHAT_GSR_PPG_ESP32_ML.ino`, pilih board dan port di Arduino IDE, lalu ung
 
 BPM dan SpO2 dikirim berkala sebagai `[Live Stream]` meski sesi ML belum dimulai. Inferensi memakai window **30 detik** atau **1536 sampel**, dengan langkah **15 detik** atau **768 sampel**; hanya window lengkap yang diproses. Hasil window dikirim sebagai `fasting-duration estimate` dalam jam. Serial bridge Python meneruskan telemetri ke `/api/telemetry/live` dan hasil pengukuran ke `/api/measurements` pada server lokal.
 
-OLED memakai nilai sensor yang sama dengan telemetri Serial dan diperbarui sekitar setiap 750 ms, setelah pembacaan FIFO MAX30102. Pembacaan BPM, SpO2, dan GSR yang tidak valid muncul sebagai `--`. Estimasi durasi puasa muncul setelah window model berhasil dan dihapus saat memulai sesi baru atau reset. Transfer layar memakai clock I2C 400 kHz sementara, lalu mengembalikan clock sebelumnya.
+OLED memakai nilai sensor yang sama dengan telemetri Serial dan diperbarui sekitar setiap 750 ms, setelah pembacaan FIFO MAX30102. Tiga baris utama menampilkan HR (bpm), SpO2 (%), dan GSR (uS) dengan angka besar, beserta status sesi di bagian bawah. Pembacaan yang tidak valid muncul sebagai `--`. Estimasi durasi tidak ditampilkan di OLED; inferensi dan pengiriman hasilnya melalui Serial tetap berjalan. Transfer layar memakai clock I2C 400 kHz sementara, lalu mengembalikan clock sebelumnya.
 
 Urutan input model adalah `gsr_mean, gsr_var, gsr_entropy, mean_hr, rmssd, sdnn, pnn50, n_peaks, ppg_available`. Header model menerima keluaran `s1_features.h`, mengembalikan skala lama, menerapkan skala model, lalu menghitung prediksi. Jika PPG tidak tersedia atau input tidak valid, model menghasilkan `NAN` dan sketch melewatkan prediksi window itu. SpO2 hanya untuk telemetri, bukan fitur model.
 

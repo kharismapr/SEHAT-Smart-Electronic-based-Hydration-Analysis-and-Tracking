@@ -483,15 +483,51 @@ void configureMax30102() {
   delay(50);
 }
 
+void diagnoseOled() {
+  // A scan/reinitialization can block long enough to lose sensor samples.
+  if (acquisition_enabled) {
+    Serial.println("[OLED] Send 'f' or 'r' before running OLED diagnostics.");
+    return;
+  }
+  const uint32_t bus_clock = Wire.getClock();
+  Wire.setClock(100000);
+  Serial.printf("[I2C] SDA=GPIO%u SCL=GPIO%u; scanning at 100 kHz\n",
+                kSdaPin, kSclPin);
+  unsigned found = 0;
+  for (uint8_t address = 0x08; address <= 0x77; ++address) {
+    Wire.beginTransmission(address);
+    const uint8_t error = Wire.endTransmission();
+    if (error == 0) {
+      ++found;
+      Serial.printf("[I2C] ACK 0x%02X\n", address);
+    } else if (error != 2) {
+      Serial.printf("[I2C] Bus error=%u at 0x%02X; scan stopped.\n", error, address);
+      break;
+    }
+  }
+  Serial.printf("[I2C] Devices found: %u\n", found);
+  const uint8_t address = oled.begin();
+  oled_ready = address != 0;
+  if (oled_ready) {
+    oled.show("OLED startup OK");
+    Serial.printf("[OLED] Commands acknowledged at 0x%02X; check visible text.\n", address);
+  } else {
+    Serial.println("[OLED] Not ready. I2C=2 means address NACK; other errors indicate a bus problem.");
+    Serial.println("[OLED] Run OLED/SEHAT_OLED_DIAGNOSTIC for an isolated 100-kHz test.");
+  }
+  Wire.setClock(bus_clock);
+}
+
 void setup() {
   Serial.begin(115200);
   analogReadResolution(12);
   analogSetPinAttenuation(kGsrPin, ADC_11db);
-  Wire.begin(kSdaPin, kSclPin);
+  if (!Wire.begin(kSdaPin, kSclPin)) {
+    Serial.println("[I2C] Wire.begin failed; verify selected board and GPIO configuration.");
+    return;
+  }
   Wire.setClock(100000);
-  oled_ready = oled.begin();
-  if (!oled_ready)
-    Serial.println("OLED not detected at 0x3C/0x3D; continuing without display.");
+  diagnoseOled();  // Show text before initializing any other sensor.
   has_max30102 = max30102.begin(Wire, I2C_SPEED_STANDARD);
   if (has_max30102) configureMax30102();
   else Serial.println("MAX30102 not detected; live optical data unavailable. Check wiring.");
@@ -502,6 +538,7 @@ void setup() {
   Serial.println("Send 'c' to recalibrate with GSR electrodes removed.");
   Serial.println("Attach electrodes/finger and send 's' to start; 'f' closes, 'r' resets.");
   Serial.println("Debug otomatis tiap 2 detik; kirim 'd' untuk register MAX30102/GSR.");
+  Serial.println("Send 'o' while idle to scan I2C and retry OLED initialization.");
   Serial.println("Model output: estimated fasting duration in hours (SEHAT only).");
 }
 
@@ -569,6 +606,7 @@ void loop() {
       } else Serial.println("Calibrate GSR with 'c' before starting.");
     }
     else if (command == 'd' || command == 'D') printSensorRegisters();
+    else if (command == 'o' || command == 'O') diagnoseOled();
     else if (command == 'f' || command == 'F') flushRecording();
     else if (command == 'r' || command == 'R')
       resetRecording("Recording reset; GSR calibration retained.");
@@ -646,7 +684,7 @@ void loop() {
     const char* status = !has_max30102 ? "PPG unavailable" :
         acquisition_enabled ? "Measuring..." :
         std::isfinite(latest_fasting_hours) ? "Result ready" : "Ready - send s";
-    oled.show(status, latest_fasting_hours, bpm,
+    oled.show(status, bpm,
               std::isfinite(gsr_us) && gsr_us > 0.0f ? gsr_us : NAN, spo2);
   }
   printDebugStatus();

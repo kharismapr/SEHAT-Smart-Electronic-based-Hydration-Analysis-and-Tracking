@@ -14,7 +14,7 @@ void setup() {
     return;
   }
 
-  oled.show("DEMO - MOCK DATA", 4.2, 72, 6.8, 98);
+  oled.show("DEMO - MOCK DATA", 72, 6.8, 98);
 }
 
 void loop() {

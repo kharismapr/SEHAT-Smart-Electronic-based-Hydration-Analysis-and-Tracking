@@ -3,25 +3,44 @@
 #include <Adafruit_SSD1306.h>
 #include <Wire.h>
 #include <cmath>
-#include <cstdio>
 
 class SehatOled {
  public:
   uint8_t begin() {
+    ready_ = false;
+    // Setup/manual retry only; never wait here during an active measurement.
+    delay(100);  // Let the OLED supply settle before probing it.
     constexpr uint8_t addresses[] = {0x3C, 0x3D};
-    for (uint8_t address : addresses) {
-      Wire.beginTransmission(address);
-      if (Wire.endTransmission() != 0) continue;
-      const uint32_t bus_clock = Wire.getClock();
-      ready_ = display_.begin(SSD1306_SWITCHCAPVCC, address, false, false);
-      Wire.setClock(bus_clock);
-      return ready_ ? address : 0;
+    for (uint8_t attempt = 0; attempt < 3; ++attempt) {
+      for (uint8_t address : addresses) {
+        Wire.beginTransmission(address);
+        const uint8_t error = Wire.endTransmission();
+        Serial.printf("[OLED] probe 0x%02X attempt=%u I2C=%u\n",
+                      address, attempt + 1, error);
+        if (error != 0) continue;
+        const uint32_t bus_clock = Wire.getClock();
+        const bool allocated = display_.begin(SSD1306_SWITCHCAPVCC, address, false, false);
+        // Adafruit begin() checks buffer allocation, not I2C acknowledgement.
+        // Check a command write at the same speed used for frame transfers.
+        Wire.setClock(400000);
+        Wire.beginTransmission(address);
+        Wire.write(static_cast<uint8_t>(0x00));  // Command control byte.
+        Wire.write(static_cast<uint8_t>(SSD1306_DISPLAYALLON_RESUME));
+        Wire.write(static_cast<uint8_t>(SSD1306_DISPLAYON));
+        const uint8_t command_error = Wire.endTransmission();
+        Wire.setClock(bus_clock);
+        ready_ = allocated && command_error == 0;
+        Serial.printf("[OLED] 0x%02X buffer=%s command@400kHz=%u\n",
+                      address, allocated ? "OK" : "FAILED", command_error);
+        if (ready_) return address;
+      }
+      if (attempt < 2) delay(100);
     }
     return 0;
   }
 
-  void show(const char* status, double hours = NAN, double bpm = NAN,
-            double gsr_us = NAN, double spo2 = NAN) {
+  void show(const char* status, double bpm = NAN, double gsr_us = NAN,
+            double spo2 = NAN) {
     if (!ready_) return;
 
     display_.clearDisplay();
@@ -30,39 +49,11 @@ class SehatOled {
     display_.setTextSize(1);
     display_.setCursor(0, 0);
     display_.print("SEHAT");
-    display_.setCursor(68, 0);
-    display_.print("SpO2 ");
-    if (std::isfinite(spo2)) {
-      display_.print(spo2, 0);
-      display_.print("%");
-    } else {
-      display_.print("--");
-    }
     display_.drawFastHLine(0, 10, kWidth, SSD1306_WHITE);
-    display_.setCursor(0, 15);
-    display_.print("Est. fasting duration");
-    display_.setTextSize(2);
-    display_.setCursor(0, 25);
-    if (std::isfinite(hours)) {
-      display_.print(hours, 1);
-      display_.print(" h");
-    } else {
-      display_.print("--");
-    }
-
-    char heart_rate[16] = "HR --";
-    char conductance[16] = "GSR --";
-    if (std::isfinite(bpm)) {
-      std::snprintf(heart_rate, sizeof(heart_rate), "HR %.0f bpm", bpm);
-    }
-    if (std::isfinite(gsr_us)) {
-      std::snprintf(conductance, sizeof(conductance), "GSR %.1f uS", gsr_us);
-    }
+    drawReading("HR", bpm, 0, "bpm", 12);
+    drawReading("SpO2", spo2, 0, "%", 27);
+    drawReading("GSR", gsr_us, 1, "uS", 42);
     display_.setTextSize(1);
-    display_.setCursor(0, 45);
-    display_.print(heart_rate);
-    display_.setCursor(62, 45);
-    display_.print(conductance);
     display_.setCursor(0, 56);
     display_.print(status);
     // Transfer the frame quickly so the shared MAX30102 FIFO is serviced promptly.
@@ -73,7 +64,21 @@ class SehatOled {
   }
 
  private:
+  void drawReading(const char* label, double value, uint8_t decimals,
+                   const char* unit, int16_t y) {
+    display_.setTextSize(1);
+    display_.setCursor(0, y + 4);
+    display_.print(label);
+    display_.setTextSize(2);
+    display_.setCursor(36, y);
+    if (std::isfinite(value)) display_.print(value, decimals);
+    else display_.print("--");
+    display_.setTextSize(1);
+    display_.setCursor(106, y + 4);
+    display_.print(unit);
+  }
+
   static constexpr int kWidth = 128, kHeight = 64;
-  Adafruit_SSD1306 display_{kWidth, kHeight, &Wire};
+  Adafruit_SSD1306 display_{kWidth, kHeight, &Wire, -1, 400000, 100000};
   bool ready_ = false;
 };
