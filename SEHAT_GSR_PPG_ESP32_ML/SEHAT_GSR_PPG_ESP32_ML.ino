@@ -3,22 +3,34 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <MAX30105.h>
+#include <spo2_algorithm.h>
 #include <cmath>
+#include <cstring>
 
 #include "mpu9250_gyro.h"
 #include "s1_features.h"
 #include "et_sehat_only.h"
 
+#if defined(ARDUINO_SEEED_XIAO_ESP32C3) || defined(ARDUINO_XIAO_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C3) || defined(ARDUINO_SEEED_XIAO_ESP32S3) || defined(ARDUINO_XIAO_ESP32S3)
+constexpr uint8_t kSdaPin = D4, kSclPin = D5, kGsrPin = A0;
+#else
 constexpr uint8_t kSdaPin = 6, kSclPin = 7, kGsrPin = 2;
+#endif
 constexpr uint8_t kSensorHz = 50;
 constexpr uint32_t kGsrPeriodUs = 19531;  // 51.2 Hz; add 1 us every fourth tick.
 constexpr size_t kPending = 64;
-constexpr bool kSerialDebug = true;  // Set false after acquisition is verified.
+constexpr bool kSerialDebug = false;  // 'd' still prints sensor registers.
 constexpr uint32_t kDebugIntervalMs = 2000;
 constexpr uint32_t kFifoProbeIntervalMs = 250;
 constexpr uint8_t kMax30102Address = 0x57, kFifoOverflowRegister = 0x05;
+constexpr uint32_t kContactThreshold = 30000;  // Same starting threshold as Unified.
+constexpr uint32_t kOpticalTimeoutMs = 250, kSpo2ExpiryMs = 3000;
+constexpr size_t kSpo2Window = 100, kSpo2Hop = 25;
+static_assert(FreqS == 25 && BUFFER_SIZE == kSpo2Window,
+              "SpO2 requires the Maxim 25-Hz, 100-sample algorithm");
 
 static MAX30105 max30102;
+static bool has_max30102 = false, finish_requested = false;
 static sehat_gsr::Processor gsr;
 static sehat_ppg::Processor ppg;
 struct PpgPoint { float ir, gyro; };
@@ -37,11 +49,105 @@ static uint32_t debug_start_ms = 0, last_debug_ms = 0, last_fifo_probe_ms = 0;
 static uint32_t check_calls = 0, fifo_samples = 0, raw_samples = 0;
 static uint32_t max_check_us = 0, missed_gsr_samples = 0, last_ir = 0;
 static float last_gsr_us = NAN;
+static uint32_t last_red = 0, last_optical_ms = 0, last_spo2_ms = 0;
+static bool have_optical_sample = false, spo2_valid = false;
+static float latest_spo2 = NAN;
+static uint32_t spo2_ir[kSpo2Window], spo2_red[kSpo2Window];
+static size_t spo2_count = 0;
+static uint8_t spo2_decimation = 0;
+static uint32_t spo2_ir_sum = 0, spo2_red_sum = 0;
+
+static float live_bpm = 0.0f, ppg_prev_filtered = 0.0f;
+static float live_dc = NAN, live_ac = 0.0f;
+static bool ppg_rising = false, have_live_peak = false;
+static uint32_t last_peak_time_ms = 0;
 
 float readGroveAdc10();
 float readGsrUs();
+void trackLiveHeartbeat(float ir);
+void closeRecording(const char* reason);
+
+void resetSpo2() {
+  spo2_count = 0;
+  spo2_decimation = 0;
+  spo2_ir_sum = spo2_red_sum = 0;
+  spo2_valid = false;
+  latest_spo2 = NAN;
+  last_spo2_ms = 0;
+}
+
+void resetLiveVitals() {
+  resetSpo2();
+  live_bpm = live_ac = ppg_prev_filtered = 0.0f;
+  live_dc = NAN;
+  ppg_rising = have_live_peak = false;
+  last_peak_time_ms = 0;
+  last_ir = last_red = last_optical_ms = 0;
+  have_optical_sample = false;
+}
+
+bool freshSpo2() {
+  return spo2_valid && have_optical_sample &&
+      millis() - last_optical_ms <= kOpticalTimeoutMs &&
+      millis() - last_spo2_ms <= kSpo2ExpiryMs;
+}
+
+void printSpo2() {
+  if (freshSpo2()) Serial.printf("SpO2: %.0f %% | valid=1", latest_spo2);
+  else Serial.print("SpO2: null | valid=0");
+}
+
+void addSpo2Sample(uint32_t ir, uint32_t red) {
+  // Validate EVERY paired FIFO sample, before 50 -> 25 Hz downsampling.
+  if (ir < kContactThreshold || red < kContactThreshold ||
+      ir >= 0x3FFFF || red >= 0x3FFFF) {
+    resetSpo2();
+    return;
+  }
+  // Average each consecutive pair. Never use the 51.2-Hz interpolated IR here.
+  spo2_ir_sum += ir;
+  spo2_red_sum += red;
+  if (++spo2_decimation < 2) return;
+  spo2_ir[spo2_count] = spo2_ir_sum / 2;
+  spo2_red[spo2_count++] = spo2_red_sum / 2;
+  spo2_decimation = 0;
+  spo2_ir_sum = spo2_red_sum = 0;
+  if (spo2_count < kSpo2Window) return;
+
+  // Isolate the active overlapping buffer from library scratch/mutation.
+  uint32_t ir_window[kSpo2Window], red_window[kSpo2Window];
+  std::memcpy(ir_window, spo2_ir, sizeof(ir_window));
+  std::memcpy(red_window, spo2_red, sizeof(red_window));
+  int32_t value = -999, algorithm_hr = -999;
+  int8_t valid = 0, hr_valid = 0;
+  maxim_heart_rate_and_oxygen_saturation(ir_window, kSpo2Window, red_window,
+      &value, &valid, &algorithm_hr, &hr_valid);
+  spo2_valid = valid == 1 && value >= 0 && value <= 100;
+  latest_spo2 = spo2_valid ? static_cast<float>(value) : NAN;
+  last_spo2_ms = millis();
+  const size_t retained = kSpo2Window - kSpo2Hop;
+  std::memmove(spo2_ir, spo2_ir + kSpo2Hop, retained * sizeof(uint32_t));
+  std::memmove(spo2_red, spo2_red + kSpo2Hop, retained * sizeof(uint32_t));
+  spo2_count = retained;
+}
+
+void updateLiveVitals(uint32_t ir, uint32_t red) {
+  const uint32_t now = millis();
+  if (have_optical_sample && now - last_optical_ms > kOpticalTimeoutMs)
+    resetLiveVitals();
+  last_optical_ms = now;
+  have_optical_sample = true;
+  last_ir = ir;
+  last_red = red;
+  trackLiveHeartbeat(static_cast<float>(ir));
+  addSpo2Sample(ir, red);
+}
 
 void printSensorRegisters() {
+  if (!has_max30102) {
+    Serial.println("[MAX30102] Not detected; check wiring before starting.");
+    return;
+  }
   // These are diagnostic reads only.
   Serial.printf("[DBG] MAX30102: PART=0x%02X MODE=0x%02X SPO2=0x%02X "
                 "FIFO_CFG=0x%02X LED_R=0x%02X LED_IR=0x%02X "
@@ -93,7 +199,9 @@ void printDebugStatus() {
 }
 
 float readGroveAdc10() {
-  return static_cast<float>(analogRead(kGsrPin)) * (1023.0f / 4095.0f);
+  const int adc = analogRead(kGsrPin);
+  return adc > 0 && adc < 4095
+      ? static_cast<float>(adc) * (1023.0f / 4095.0f) : NAN;
 }
 
 // Seeed Grove no-finger calibration -> skin resistance -> conductance in uS.
@@ -109,14 +217,16 @@ float readGsrUs() {
 }
 
 void clearPpgBuffer() {
+  if (!has_max30102) return;
   while (max30102.available()) {
     max30102.nextSample();
   }
 }
 
-void resetRecording(const char* reason) {
+void clearModelState() {
   active = false;
   acquisition_enabled = false;
+  finish_requested = false;
   gsr.reset();
   ppg.reset();
   gsr_produced = ppg_produced = paired = raw_index = 0;
@@ -124,9 +234,19 @@ void resetRecording(const char* reason) {
   previous_gyro = {NAN, NAN, NAN};
   first_check_pending = false;
   last_gsr_us = NAN;
+}
+
+void closeRecording(const char* reason) {
+  // Keep raw optical acquisition continuous: dashboard vitals remain live.
+  clearModelState();
+  Serial.println(reason);
+}
+
+void resetRecording(const char* reason) {
+  clearModelState();
+  resetLiveVitals();
   clearPpgBuffer();
-  max30102.clearFIFO();
-  while (max30102.available()) max30102.nextSample();
+  if (has_max30102) max30102.clearFIFO();
   Serial.println(reason);
 }
 
@@ -173,8 +293,8 @@ void reportWindow(const sehat_gsr::Features& g,
                   p.ppg_interpolated_fraction, p.gyro_missing_fraction,
                   p.high_motion_fraction, p.rr_rejected_fraction, p.bpm);
   }
-  // Unavailable PPG is imputed with frozen training medians by the new model
-  // header. RR rejection and raw missingness must clear its availability flag.
+  // The SEHAT-only model skips unavailable PPG by returning NAN.
+  // RR rejection and raw missingness must clear its availability flag.
   sehat_ppg::Features model_ppg = p;
   if (!p.ppg_quality_ok || p.ppg_interpolated_fraction > 0.05f)
     model_ppg.ppg_available = 0;
@@ -190,6 +310,10 @@ void reportWindow(const sehat_gsr::Features& g,
                   static_cast<unsigned long>(window_number));
     return;
   }
+  // Bridge reads this SpO2 snapshot before committing the following ML line.
+  Serial.print(">> ");
+  printSpo2();
+  Serial.println();
   Serial.printf("Window %lu: experimental SEHAT fasting-duration estimate = %.3f hours; "
                 "HR=%.1f; GSR_mean=%.4f; RMSSD=%.1f; PPG available=%u; "
                 "GSR interpolated=%u/%u; PPG status=%s\n",
@@ -213,7 +337,10 @@ void addPairedSample(float conductance_us, const PpgPoint& point) {
     resetRecording("Window synchronization lost; recording reset.");
     return;
   }
-  if (g_ready) reportWindow(g, p);
+  if (g_ready) {
+    reportWindow(g, p);
+    if (finish_requested) closeRecording("Recording closed after a complete window.");
+  }
 }
 
 void drainPairs() {
@@ -279,6 +406,7 @@ void startRecording(float ir, const sehat_gyro::Axes& gyro) {
 void addSensorSample(float ir, const sehat_gyro::Axes& gyro) {
   ++raw_samples;
   if (!active) {
+    if (!std::isfinite(ir)) return;  // Wait for the first real FIFO sample.
     startRecording(ir, gyro);
     return;
   }
@@ -305,10 +433,21 @@ void addSensorSample(float ir, const sehat_gyro::Axes& gyro) {
 }
 
 void flushRecording() {
-  if (!active) return;
+  if (!active) {
+    closeRecording("Recording closed; no complete window to finalize.");
+    return;
+  }
   drainPairs();
-  // The fitted model was trained only on complete 1536-sample windows.
-  resetRecording("Recording closed.");
+  if (!active) return;
+  // Dashboard sends 'f' at 30 s. Allow up to 1 s for command/FIFO startup skew,
+  // but NEVER send a partial window into the model.
+  if (paired < sehat_ppg::kWindow &&
+      paired + static_cast<uint64_t>(sehat_ppg::kFs) >= sehat_ppg::kWindow) {
+    finish_requested = true;
+    Serial.println("[DSP] Finishing the complete 30-second window before closing.");
+    return;
+  }
+  closeRecording("Recording closed; uncovered partial window discarded.");
 }
 
 void calibrateWithoutFingers() {
@@ -319,14 +458,21 @@ void calibrateWithoutFingers() {
     delay(5);  // Acquisition is paused for deliberate calibration only.
   }
   calibration_adc10 = sum / 32.0f;
-  Serial.printf("GSR calibration ADC10=%.2f. Attach electrodes.\n",
-                calibration_adc10);
+  if (has_max30102) {
+    clearPpgBuffer();
+    max30102.clearFIFO();
+  }
+  if (std::isfinite(calibration_adc10))
+    Serial.printf("GSR calibration ADC10=%.2f. Attach electrodes.\n", calibration_adc10);
+  else Serial.println("[GSR] Calibration failed (ADC rail/missing). Remove electrodes and send 'c'.");
 }
 
 // Reset penuh MAX30102 lalu konfigurasi ulang. setup() milik SparkFun sudah memanggil
 // softReset(), mengaktifkan FIFO rollover, dan clearFIFO(), jadi pointer & OVF ikut bersih.
 // Rollover SENGAJA dibiarkan aktif: FIFO tidak membeku saat penuh dan check() tidak "buta".
 void configureMax30102() {
+  resetLiveVitals();
+  clearPpgBuffer();
   max30102.setup(0x1F, 1, 2, kSensorHz, 411, 4096);
   delay(50);
 }
@@ -337,53 +483,52 @@ void setup() {
   analogSetPinAttenuation(kGsrPin, ADC_11db);
   Wire.begin(kSdaPin, kSclPin);
   Wire.setClock(100000);
-  if (!max30102.begin(Wire, I2C_SPEED_STANDARD)) {
-    Serial.println("MAX30102 not detected.");
-    while (true) delay(1000);
-  }
-  configureMax30102();
+  has_max30102 = max30102.begin(Wire, I2C_SPEED_STANDARD);
+  if (has_max30102) configureMax30102();
+  else Serial.println("MAX30102 not detected; live optical data unavailable. Check wiring.");
   Serial.println(sehat_gyro::begin() ? "MPU-9250 ready." :
                  "MPU-9250 unavailable; using low-motion PPG filter.");
-  Serial.println("Remove GSR electrodes and send 'c' to calibrate.");
+  // Same boot calibration/live-vitals flow as Unified; 's' starts ML windows.
+  calibrateWithoutFingers();
+  Serial.println("Send 'c' to recalibrate with GSR electrodes removed.");
   Serial.println("Attach electrodes/finger and send 's' to start; 'f' closes, 'r' resets.");
   Serial.println("Debug otomatis tiap 2 detik; kirim 'd' untuk register MAX30102/GSR.");
   Serial.println("Model output: estimated fasting duration in hours (SEHAT only).");
 }
 
-// Real-time instantaneous PPG beat detector for live dashboard streaming
-static float live_bpm = 0.0f;
-static float ppg_prev_filtered = 0.0f;
-static bool ppg_rising = false;
-static uint32_t last_peak_time_ms = 0;
-
+// Live BPM uses IR only; SpO2 validity never substitutes for ET/HRV quality.
 void trackLiveHeartbeat(float ir_val) {
-  if (ir_val < 50000.0f) {
+  if (!std::isfinite(ir_val) || ir_val < kContactThreshold || ir_val >= 0x3FFFF) {
     live_bpm = 0.0f;
+    live_ac = ppg_prev_filtered = 0.0f;
+    live_dc = NAN;
+    ppg_rising = have_live_peak = false;
     return;
   }
-  static float dc_estimate = 100000.0f;
-  dc_estimate = 0.95f * dc_estimate + 0.05f * ir_val;
-  float ac_val = ir_val - dc_estimate;
-
-  static float ac_smoothed = 0.0f;
-  ac_smoothed = 0.7f * ac_smoothed + 0.3f * ac_val;
-
   uint32_t now_ms = millis();
-  if (ac_smoothed > ppg_prev_filtered && !ppg_rising) {
+  if (have_live_peak && now_ms - last_peak_time_ms > 2500) {
+    live_bpm = 0.0f;
+    have_live_peak = false;
+  }
+  if (!std::isfinite(live_dc)) live_dc = ir_val;
+  live_dc = 0.95f * live_dc + 0.05f * ir_val;
+  live_ac = 0.7f * live_ac + 0.3f * (ir_val - live_dc);
+  if (live_ac > ppg_prev_filtered && !ppg_rising) {
     ppg_rising = true;
-  } else if (ac_smoothed < ppg_prev_filtered && ppg_rising) {
+  } else if (live_ac < ppg_prev_filtered && ppg_rising) {
     ppg_rising = false;
     if (ppg_prev_filtered > 20.0f) {
       uint32_t interval = now_ms - last_peak_time_ms;
-      if (interval >= 300 && interval <= 1800) { // 33 to 200 BPM
+      if (have_live_peak && interval >= 300 && interval <= 1800) {
         float instant_bpm = 60000.0f / static_cast<float>(interval);
         if (live_bpm <= 0.0f) live_bpm = instant_bpm;
         else live_bpm = 0.7f * live_bpm + 0.3f * instant_bpm;
       }
       last_peak_time_ms = now_ms;
+      have_live_peak = true;
     }
   }
-  ppg_prev_filtered = ac_smoothed;
+  ppg_prev_filtered = live_ac;
 }
 
 void loop() {
@@ -391,11 +536,14 @@ void loop() {
     const char command = static_cast<char>(Serial.read());
     if (command == 'c' || command == 'C') calibrateWithoutFingers();
     else if (command == 's' || command == 'S') {
-      if (std::isfinite(calibration_adc10)) {
+      if (!has_max30102) {
+        Serial.println("Cannot start: MAX30102 is not detected.");
+      } else if (std::isfinite(calibration_adc10)) {
         clearPpgBuffer();
         resetRecording("Starting a new calibrated recording.");
         configureMax30102();   // FIFO kemungkinan sudah penuh selama menunggu 's'
         acquisition_enabled = true;
+        window_number = 0;
         debug_start_ms = last_debug_ms = millis();
         last_fifo_probe_ms = millis();
         fifo_recovery_attempted = false;
@@ -416,54 +564,66 @@ void loop() {
       resetRecording("Recording reset; GSR calibration retained.");
   }
 
-  static uint32_t latest_ir_reading = 0;
-  const uint16_t received = max30102.check();
-
-  if (acquisition_enabled && std::isfinite(calibration_adc10)) {
-    if (active) sampleGsrDue();
-    if (active && millis() - last_ppg_ms > 250) {
+  uint16_t received = 0;
+  bool hardware_overflow = false;
+  if (has_max30102) {
+    if (millis() - last_fifo_probe_ms >= kFifoProbeIntervalMs) {
+      last_fifo_probe_ms = millis();
+      hardware_overflow = max30102.readRegister8(kMax30102Address, kFifoOverflowRegister) != 0;
+    }
+    const uint32_t check_started = micros();
+    received = max30102.check();
+    const uint32_t duration = micros() - check_started;
+    if (duration > max_check_us) max_check_us = duration;
+    ++check_calls;
+    fifo_samples += received;
+  }
+  // SparkFun's software ring has STORAGE_SIZE entries (normally 4), much
+  // smaller than the 32-entry hardware FIFO. Detect overwritten data early.
+  if (hardware_overflow || received >= STORAGE_SIZE) {
+    resetRecording("[DSP] FIFO samples lost; buffers reset. Send 's' to start a fresh window.");
+  } else {
+    if (active && millis() - last_ppg_ms > kOpticalTimeoutMs)
       resetRecording("PPG sample timeout; recording reset.");
-    } else if (received >= 32 && active) {
-      clearPpgBuffer();
-      resetRecording("MAX30102 FIFO overflow risk; recording reset.");
-    } else {
-      while (max30102.available()) {
-        if (active) sampleGsrDue();
-        const uint32_t ir = max30102.getFIFOIR();
-        latest_ir_reading = ir;
-        last_ir = ir;
-        trackLiveHeartbeat(static_cast<float>(ir));
-        max30102.nextSample();
+    while (has_max30102 && max30102.available()) {
+      if (active) sampleGsrDue();
+      // Read both channels from the SAME FIFO slot, then advance exactly once.
+      const uint32_t ir = max30102.getFIFOIR();
+      const uint32_t red = max30102.getFIFORed();
+      max30102.nextSample();
+      updateLiveVitals(ir, red);  // Runs in idle too; raw 50 Hz, not interpolated.
+      if (acquisition_enabled && std::isfinite(calibration_adc10)) {
         addSensorSample(ir == 0 || ir >= 0x3FFFF ? NAN : static_cast<float>(ir),
                         sehat_gyro::read());
         if (active) sampleGsrDue();
       }
     }
-  } else {
-    // In idle / uncalibrated mode, drain MAX30102 FIFO to keep live IR updated and prevent FIFO overflow
-    while (max30102.available()) {
-      const uint32_t ir = max30102.getFIFOIR();
-      if (ir > 0) {
-        latest_ir_reading = ir;
-        last_ir = ir;
-        trackLiveHeartbeat(static_cast<float>(ir));
-      }
-      max30102.nextSample();
-    }
+  }
+  if (have_optical_sample && millis() - last_optical_ms > kOpticalTimeoutMs)
+    resetLiveVitals();
+  if (spo2_valid && !freshSpo2()) {
+    spo2_valid = false;
+    latest_spo2 = NAN;
+  }
+  if (have_live_peak && millis() - last_peak_time_ms > 2500) {
+    live_bpm = 0.0f;
+    have_live_peak = false;
   }
 
-  // Periodic 250ms live stream telemetry for real-time dashboard gauges
+  // Same serial contract as Unified; serial_bridge.py posts this to the live API.
   static uint32_t last_live_status_ms = 0;
   if (millis() - last_live_status_ms >= 250) {
     last_live_status_ms = millis();
-    float current_gsr = readGsrUs();
-    bool finger_present = (latest_ir_reading > 50000);
-    Serial.printf("LIVE | GSR_us=%.4f | BPM=%.1f | IR=%lu | PPG=%s | Active=%d\n",
-                  std::isfinite(current_gsr) ? current_gsr : 0.0f,
-                  live_bpm > 35.0f && live_bpm < 220.0f ? live_bpm : 0.0f,
-                  latest_ir_reading,
-                  finger_present ? "FINGER_DETECTED" : "NO_FINGER",
-                  active ? 1 : 0);
+    const float current_gsr = readGsrUs();
+    Serial.printf("[Live Stream] IR: %lu | BPM: %.1f | ",
+                  static_cast<unsigned long>(last_ir),
+                  live_bpm >= 35.0f && live_bpm <= 220.0f ? live_bpm : 0.0f);
+    printSpo2();
+    Serial.print(" | GSR: ");
+    if (std::isfinite(current_gsr) && current_gsr > 0.0f)
+      Serial.printf("%.4f uS", current_gsr);
+    else Serial.print("null");
+    Serial.printf(" | Active=%u\n", static_cast<unsigned>(active));
   }
   printDebugStatus();
 }

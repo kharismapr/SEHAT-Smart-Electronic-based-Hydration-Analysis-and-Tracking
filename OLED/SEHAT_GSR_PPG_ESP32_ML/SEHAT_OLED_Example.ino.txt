@@ -1,0 +1,22 @@
+#include <Wire.h>
+#include "sehat_oled.h"
+
+SehatOled oled;
+
+void setup() {
+  Serial.begin(115200);
+  if (!Wire.begin(D4, D5)) {
+    Serial.println("I2C initialization failed.");
+    return;
+  }
+  if (!oled.begin()) {
+    Serial.println("OLED unavailable at I2C addresses 0x3C and 0x3D.");
+    return;
+  }
+
+  oled.show("DEMO - MOCK DATA", 4.2, 72, 6.8, 98);
+}
+
+void loop() {
+  delay(1000);
+}
